@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  django-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: docintel_test
+          POSTGRES_USER: docintel
+          POSTGRES_PASSWORD: docintel_pass
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U docintel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DEBUG: "True"
+      SECRET_KEY: ci-secret-key
+      POSTGRES_DB: docintel_test
+      POSTGRES_USER: docintel
+      POSTGRES_PASSWORD: docintel_pass
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      CELERY_RESULT_BACKEND: redis://localhost:6379/1
+      FASTAPI_AI_URL: http://localhost:9000
+      AI_SERVICE_API_KEY: ci-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        working-directory: backend/django_api
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run migrations
+        working-directory: backend/django_api
+        run: python manage.py migrate
+      - name: Run tests
+        working-directory: backend/django_api
+        run: pytest --cov=. --cov-report=term-missing
+
+  fastapi-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        working-directory: backend/fastapi_ai
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run unit tests (chunking, health - skips heavyweight model downloads)
+        working-directory: backend/fastapi_ai
+        run: pytest tests/test_chunking.py tests/test_health.py
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: [django-tests, fastapi-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build all images
+        run: docker compose -f docker-compose.yml build
